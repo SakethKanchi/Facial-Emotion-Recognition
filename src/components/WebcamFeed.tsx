@@ -1,6 +1,7 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useCallback, useEffect } from 'react';
 import * as faceapi from 'face-api.js';
 import { loadModels } from '../utils/loadModels';
+import { detectFaces, drawFaces, formatAgeAndGender, formatEmotions } from '../utils/faceDetection';
 import { useDispatch, useSelector } from 'react-redux';
 import { RootState } from '../redux/store';
 import { setDetectedFaces, setStreaming } from '../redux/webcamSlice';
@@ -11,7 +12,8 @@ const WebcamFeed: React.FC = () => {
     const dispatch = useDispatch();
     const streaming = useSelector((state: RootState) => state.webcam.isStreaming);
     const detectedFaces = useSelector((state: RootState) => state.webcam.detectedFaces);
-    const [intervalId, setIntervalId] = useState<NodeJS.Timer | null>(null);
+    const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const streamRef = useRef<MediaStream | null>(null);
 
     const startWebcam = async () => {
         try {
@@ -19,19 +21,23 @@ const WebcamFeed: React.FC = () => {
 
             const stream = await navigator.mediaDevices.getUserMedia({ video: true });
             if (videoRef.current) {
+                streamRef.current = stream;
                 videoRef.current.srcObject = stream;
                 dispatch(setStreaming(true));
+            } else {
+                stream.getTracks().forEach(track => track.stop());
             }
         } catch (err) {
             console.error("Error accessing webcam:", err);
         }
     };
 
-    const stopWebcam = () => {
-        if (intervalId) clearInterval(intervalId);
+    const stopWebcam = useCallback(() => {
+        if (intervalRef.current !== null) clearInterval(intervalRef.current);
+        intervalRef.current = null;
 
-        const stream = videoRef.current?.srcObject as MediaStream;
-        stream?.getTracks().forEach(track => track.stop());
+        streamRef.current?.getTracks().forEach(track => track.stop());
+        streamRef.current = null;
 
         if (videoRef.current) videoRef.current.srcObject = null;
         if (canvasRef.current) {
@@ -41,53 +47,49 @@ const WebcamFeed: React.FC = () => {
 
         dispatch(setStreaming(false));
         dispatch(setDetectedFaces([]));
-    };
+    }, [dispatch]);
 
     const handleVideoPlay = () => {
+        if (intervalRef.current !== null) return;
+        let detecting = false;
+
         const id = setInterval(async () => {
-            if (!videoRef.current || !canvasRef.current) return;
+            const video = videoRef.current;
+            const canvas = canvasRef.current;
+            if (!video || !canvas || detecting) return;
 
-            const detections = await faceapi
-                .detectAllFaces(
-                    videoRef.current,
-                    new faceapi.TinyFaceDetectorOptions()
-                )
-                .withFaceExpressions()
-                .withAgeAndGender();
+            detecting = true;
+            try {
+                const detections = await detectFaces(video);
+                if (intervalRef.current !== id) return;
 
-            const dims = faceapi.matchDimensions(canvasRef.current, videoRef.current, true);
-            const resized = faceapi.resizeResults(detections, dims);
+                const resized = drawFaces(canvas, {
+                    width: video.videoWidth,
+                    height: video.videoHeight,
+                }, detections);
 
-            const ctx = canvasRef.current.getContext("2d");
-            ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-            faceapi.draw.drawDetections(canvasRef.current, resized);
-            faceapi.draw.drawFaceExpressions(canvasRef.current, resized);
+                resized.forEach(result => {
+                    new faceapi.draw.DrawBox(result.detection.box, {
+                        label: formatAgeAndGender(result)
+                    }).draw(canvas);
+                });
 
-            resized.forEach(result => {
-                const { age, gender, genderProbability } = result;
-                const box = result.detection.box;
-                const text = `${Math.round(age)} yrs, ${gender} (${(genderProbability * 100).toFixed(1)}%)`;
-                const drawBox = new faceapi.draw.DrawBox(box, { label: text });
-                drawBox.draw(canvasRef.current!);
-            });
-
-            dispatch(setDetectedFaces(
-                resized.map(result => ({
-                    age: result.age,
-                    gender: result.gender,
-                    genderProbability: result.genderProbability,
-                    expressions: result.expressions as unknown as Record<string, number>,
-                    box: result.detection.box
-                }))
-            ));
+                dispatch(setDetectedFaces(
+                    resized.map(({ age, gender, genderProbability, expressions, detection }) => ({
+                        age, gender, genderProbability, expressions, box: detection.box
+                    }))
+                ));
+            } catch (error) {
+                console.error('Could not analyze webcam frame:', error);
+            } finally {
+                detecting = false;
+            }
         }, 100);
 
-        setIntervalId(id);
+        intervalRef.current = id;
     };
 
-    useEffect(() => {
-        return () => stopWebcam(); // Cleanup on unmount
-    }, []);
+    useEffect(() => stopWebcam, [stopWebcam]);
 
     return (
         <div className="card shadow-sm mb-4">
@@ -130,12 +132,9 @@ const WebcamFeed: React.FC = () => {
                         <h5>Detected Faces</h5>
                         {detectedFaces.map((face, i) => (
                             <div key={i} className="mb-2">
-                                <strong>Face {i + 1}:</strong> Age: {Math.round(face.age)}, Gender: {face.gender} ({(face.genderProbability * 100).toFixed(1)}%)<br />
+                                <strong>Face {i + 1}:</strong> {formatAgeAndGender(face)}<br />
                                 <small className="text-muted">
-                                    Emotions: {Object.entries(face.expressions)
-                                        .sort((a, b) => b[1] - a[1])
-                                        .map(([emo, val]) => `${emo} (${(val * 100).toFixed(1)}%)`)
-                                        .join(', ')}
+                                    Emotions: {formatEmotions(face.expressions)}
                                 </small>
                             </div>
                         ))}
