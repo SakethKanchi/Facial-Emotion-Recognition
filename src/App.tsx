@@ -1,6 +1,6 @@
 import React from 'react';
 import WebcamFeed from './components/WebcamFeed';
-import ImageUpload from './components/Imageupload';
+import ImageUpload from './components/ImageUpload';
 
 function App() {
   return (

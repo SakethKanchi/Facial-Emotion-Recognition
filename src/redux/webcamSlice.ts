@@ -1,11 +1,11 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
-import { Box, FaceExpressions, Gender } from 'face-api.js';
+import type { Box, FaceExpressions, Gender } from 'face-api.js';
 
 export type FaceData = {
     age: number;
     gender: Gender;
     genderProbability: number;
-    expressions: Record<string, number>;
+    expressions: FaceExpressions;
     box: Box<any>;
 };
 
